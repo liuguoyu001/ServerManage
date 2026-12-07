@@ -1,0 +1,29 @@
+# Maven build outputs & packaged runtime
+target/
+dependency-reduced-pom.xml
+
+# Local runtime data & secrets (never commit!)
+*.db
+*.db-shm
+*.db-wal
+*.vault
+*.log
+logs/
+wallpaper-cache/
+
+# IDE & editor files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.classpath
+.project
+.settings/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak

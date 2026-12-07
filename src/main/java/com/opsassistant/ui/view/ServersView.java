@@ -1,0 +1,590 @@
+package com.opsassistant.ui.view;
+
+import com.opsassistant.app.AppContext;
+import com.opsassistant.domain.server.AuthType;
+import com.opsassistant.domain.server.ServerProfile;
+import com.opsassistant.infrastructure.sftp.SftpException;
+import com.opsassistant.ui.component.EditorSubPanel;
+import com.opsassistant.ui.component.UiDialogs;
+import javafx.application.Platform;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
+import javafx.scene.control.ListView;
+import javafx.scene.control.PasswordField;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.SplitPane;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
+import javafx.stage.FileChooser;
+import javafx.stage.Window;
+
+import java.io.File;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+public class ServersView extends VBox {
+    private final AppContext ctx;
+    private final Runnable onConnectedNavigate;
+    private final ObservableList<ServerProfile> serverItems = FXCollections.observableArrayList();
+    private final ListView<ServerProfile> serverListView = new ListView<>(serverItems);
+
+    private EditorSubPanel editorSubPanel;
+    private ServerProfile editingProfile;
+    private boolean isNewDraft = false;
+    private boolean loadingForm = false;
+    private boolean dirty = false;
+    private boolean suppressListSelection = false;
+
+    private final TextField nameField = new TextField();
+    private final TextField hostField = new TextField();
+    private final TextField portField = new TextField("22");
+    private final TextField usernameField = new TextField();
+    private final ComboBox<AuthType> authTypeCombo = new ComboBox<>(FXCollections.observableArrayList(AuthType.values()));
+    private final PasswordField passwordField = new PasswordField();
+    private final TextField keyPathField = new TextField();
+    private final PasswordField passphraseField = new PasswordField();
+    private final TextField defaultDirField = new TextField("/");
+    private final TextField fingerprintField = new TextField();
+    private final TextArea notesArea = new TextArea();
+    private final Label statusLabel = new Label();
+
+    private final Button chooseKeyBtn = new Button("选择私钥...");
+    private final Button clearFingerprintBtn = new Button("清除指纹");
+    private final Button testBtn = new Button("测试连接");
+    private final Button connectBtn = new Button("连接服务器");
+    private final Button disconnectBtn = new Button("断开连接");
+
+    private final AtomicLong refreshSeq = new AtomicLong(0);
+
+    public ServersView(AppContext ctx, Runnable onConnectedNavigate) {
+        this.ctx = ctx;
+        this.onConnectedNavigate = onConnectedNavigate;
+
+        setSpacing(12);
+        setPadding(new Insets(16));
+
+        Label title = new Label("服务器连接管理");
+        title.getStyleClass().add("page-title");
+
+        Label subtitle = new Label("管理 Linux SSH/SFTP 连接配置。密码与私钥口令仅保存在当前会话内存中，绝不写入数据库或日志。");
+        subtitle.getStyleClass().add("muted-text");
+
+        ScrollPane formBody = buildFormBody();
+        this.editorSubPanel = new EditorSubPanel(
+                "未打开任何服务器配置",
+                "从左侧列表选择一台服务器查看、编辑或建立 SFTP 连接，或点击下方按钮新建服务器配置。",
+                "+ 新建服务器",
+                formBody,
+                this::requestNewProfile,
+                this::requestCloseEditor
+        );
+
+        SplitPane split = new SplitPane();
+        VBox.setVgrow(split, Priority.ALWAYS);
+
+        VBox leftPane = buildLeftListPane();
+        split.getItems().addAll(leftPane, editorSubPanel);
+        split.setDividerPositions(0.32);
+
+        getChildren().addAll(title, subtitle, split);
+
+        installDirtyTracking();
+        refreshList();
+    }
+
+    private void installDirtyTracking() {
+        Runnable mark = this::markDirty;
+        nameField.textProperty().addListener((o, ov, nv) -> mark.run());
+        hostField.textProperty().addListener((o, ov, nv) -> mark.run());
+        portField.textProperty().addListener((o, ov, nv) -> mark.run());
+        usernameField.textProperty().addListener((o, ov, nv) -> mark.run());
+        authTypeCombo.valueProperty().addListener((o, ov, nv) -> mark.run());
+        passwordField.textProperty().addListener((o, ov, nv) -> mark.run());
+        keyPathField.textProperty().addListener((o, ov, nv) -> mark.run());
+        passphraseField.textProperty().addListener((o, ov, nv) -> mark.run());
+        defaultDirField.textProperty().addListener((o, ov, nv) -> mark.run());
+        notesArea.textProperty().addListener((o, ov, nv) -> mark.run());
+    }
+
+    private void markDirty() {
+        if (!loadingForm && editorSubPanel != null && editorSubPanel.isOpen()) {
+            dirty = true;
+            editorSubPanel.setDirty(true);
+        }
+    }
+
+    private void clearDirty() {
+        dirty = false;
+        if (editorSubPanel != null) {
+            editorSubPanel.setDirty(false);
+        }
+    }
+
+    private VBox buildLeftListPane() {
+        VBox box = new VBox(10);
+        box.setPadding(new Insets(12));
+        box.getStyleClass().add("card");
+
+        HBox bar = new HBox(8);
+        bar.setAlignment(Pos.CENTER_LEFT);
+        Label lbl = new Label("已保存服务器");
+        lbl.getStyleClass().add("section-title");
+        Button addBtn = new Button("+ 新建");
+        addBtn.getStyleClass().add("primary-button");
+        addBtn.setOnAction(e -> requestNewProfile());
+        Button deleteBtn = new Button("删除");
+        deleteBtn.getStyleClass().add("danger-button");
+        deleteBtn.setOnAction(e -> deleteSelected());
+        bar.getChildren().addAll(lbl, addBtn, deleteBtn);
+
+        serverListView.setPlaceholder(new Label("暂无已保存服务器，点击“+ 新建”添加"));
+        serverListView.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(ServerProfile item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                } else {
+                    ServerProfile active = ctx.getServerConnectionService().getActiveServer();
+                    boolean isConn = active != null && active.getId().equals(item.getId())
+                            && ctx.getServerConnectionService().isConnected();
+                    setText((isConn ? "● " : "") + item.getName() + "\n"
+                            + item.getUsername() + "@" + item.getHost() + ":" + item.getPort());
+                }
+            }
+        });
+        serverListView.getSelectionModel().selectedItemProperty().addListener((obs, oldV, newV) -> {
+            if (suppressListSelection || newV == null) return;
+            if (editorSubPanel.isOpen() && !isNewDraft && editingProfile != null
+                    && editingProfile.getId().equals(newV.getId())) {
+                return;
+            }
+            if (!confirmLeaveCurrentEditor()) {
+                restoreListSelection(oldV);
+                return;
+            }
+            isNewDraft = false;
+            editorSubPanel.openWithTransition(false, newV.getName(), () -> loadIntoForm(newV));
+        });
+        VBox.setVgrow(serverListView, Priority.ALWAYS);
+
+        box.getChildren().addAll(bar, serverListView);
+        return box;
+    }
+
+    private ScrollPane buildFormBody() {
+        VBox box = new VBox(12);
+        box.setPadding(new Insets(6, 4, 8, 2));
+
+        GridPane grid = new GridPane();
+        grid.setHgap(10);
+        grid.setVgap(10);
+
+        nameField.setPromptText("例如：prod-order-01");
+        hostField.setPromptText("主机名或 IP，例如：192.168.1.100");
+        usernameField.setPromptText("Linux 用户名，例如：deploy");
+        passwordField.setPromptText("仅当前会话保存在内存，不持久化");
+        keyPathField.setPromptText("仅保存私钥文件路径，不保存私钥内容");
+        passphraseField.setPromptText("若私钥无口令可留空（仅内存）");
+        defaultDirField.setPromptText("例如：/opt/order-service/releases");
+        fingerprintField.setEditable(false);
+        fingerprintField.setPromptText("首次连接确认后自动记录 SHA-256 指纹");
+        notesArea.setPrefRowCount(3);
+
+        authTypeCombo.setCellFactory(cb -> new ListCell<>() {
+            @Override
+            protected void updateItem(AuthType item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty || item == null ? null : item.getDisplayName());
+            }
+        });
+        authTypeCombo.setButtonCell(new ListCell<>() {
+            @Override
+            protected void updateItem(AuthType item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty || item == null ? null : item.getDisplayName());
+            }
+        });
+        authTypeCombo.valueProperty().addListener((obs, o, n) -> updateAuthFieldState());
+
+        chooseKeyBtn.getStyleClass().add("secondary-button");
+        chooseKeyBtn.setOnAction(e -> {
+            FileChooser chooser = new FileChooser();
+            chooser.setTitle("选择 SSH 私钥文件");
+            File f = chooser.showOpenDialog(getWindow());
+            if (f != null) {
+                keyPathField.setText(f.getAbsolutePath());
+            }
+        });
+
+        clearFingerprintBtn.getStyleClass().add("secondary-button");
+        clearFingerprintBtn.setOnAction(e -> {
+            if (editingProfile != null && UiDialogs.showConfirm(getWindow(),
+                    "清除主机指纹", "确定要清除已保存的主机指纹吗？",
+                    "下次连接该服务器时将重新提示核对 SHA-256 指纹。")) {
+                editingProfile.setHostKeyAlgorithm(null);
+                editingProfile.setHostKeyFingerprint(null);
+                fingerprintField.setText("");
+                if (ctx.getServerConnectionService().findProfile(editingProfile.getId()).isPresent()) {
+                    ctx.getServerConnectionService().saveProfile(editingProfile);
+                }
+            }
+        });
+
+        int row = 0;
+        addRow(grid, row++, "显示名称 *", nameField);
+        addRow(grid, row++, "主机地址 *", hostField);
+        addRow(grid, row++, "端口 *", portField);
+        addRow(grid, row++, "用户名 *", usernameField);
+        addRow(grid, row++, "认证方式", authTypeCombo);
+        addRow(grid, row++, "登录密码（会话）", passwordField);
+
+        HBox keyRow = new HBox(8, keyPathField, chooseKeyBtn);
+        HBox.setHgrow(keyPathField, Priority.ALWAYS);
+        addRow(grid, row++, "私钥文件路径", keyRow);
+        addRow(grid, row++, "私钥口令（会话）", passphraseField);
+        addRow(grid, row++, "默认远程目录", defaultDirField);
+
+        HBox fpRow = new HBox(8, fingerprintField, clearFingerprintBtn);
+        HBox.setHgrow(fingerprintField, Priority.ALWAYS);
+        addRow(grid, row++, "已知主机指纹", fpRow);
+        addRow(grid, row++, "备注", notesArea);
+
+        GridPane.setHgrow(nameField, Priority.ALWAYS);
+        GridPane.setHgrow(hostField, Priority.ALWAYS);
+        GridPane.setHgrow(usernameField, Priority.ALWAYS);
+        GridPane.setHgrow(keyRow, Priority.ALWAYS);
+        GridPane.setHgrow(fpRow, Priority.ALWAYS);
+        GridPane.setHgrow(notesArea, Priority.ALWAYS);
+
+        Button saveBtn = new Button("保存配置");
+        saveBtn.getStyleClass().add("secondary-button");
+        saveBtn.setOnAction(e -> saveCurrentForm());
+
+        testBtn.getStyleClass().add("secondary-button");
+        testBtn.setOnAction(e -> runTestConnection());
+
+        connectBtn.getStyleClass().add("primary-button");
+        connectBtn.setOnAction(e -> runConnect());
+
+        disconnectBtn.getStyleClass().add("danger-button");
+        disconnectBtn.setOnAction(e -> {
+            disconnectBtn.setDisable(true);
+            ctx.getBackgroundExecutor().submit(() -> {
+                ctx.getServerConnectionService().disconnect();
+                Platform.runLater(() -> {
+                    disconnectBtn.setDisable(false);
+                    statusLabel.setText("已断开 SFTP 连接。");
+                    refreshList();
+                });
+            });
+        });
+
+        HBox actions = new HBox(10, saveBtn, testBtn, connectBtn, disconnectBtn);
+        actions.setAlignment(Pos.CENTER_LEFT);
+
+        statusLabel.setWrapText(true);
+        statusLabel.getStyleClass().add("muted-text");
+
+        box.getChildren().addAll(grid, actions, statusLabel);
+        ScrollPane scroll = new ScrollPane(box);
+        scroll.setFitToWidth(true);
+        return scroll;
+    }
+
+    private void addRow(GridPane grid, int row, String label, javafx.scene.Node control) {
+        Label l = new Label(label);
+        l.setMinWidth(115);
+        grid.add(l, 0, row);
+        grid.add(control, 1, row);
+    }
+
+    private boolean confirmLeaveCurrentEditor() {
+        if (!editorSubPanel.isOpen() || !dirty) {
+            return true;
+        }
+        String label = nameField.getText().isBlank() ? "服务器配置" : nameField.getText().trim();
+        UiDialogs.UnsavedDecision decision = UiDialogs.askUnsavedChanges(getWindow(), label);
+        if (decision == UiDialogs.UnsavedDecision.CANCEL) {
+            return false;
+        }
+        if (decision == UiDialogs.UnsavedDecision.SAVE_AND_CONTINUE) {
+            return saveCurrentForm();
+        }
+        clearDirty();
+        return true;
+    }
+
+    private void restoreListSelection(ServerProfile previous) {
+        Platform.runLater(() -> {
+            suppressListSelection = true;
+            try {
+                if (previous != null && !isNewDraft) {
+                    serverListView.getSelectionModel().select(previous);
+                } else {
+                    serverListView.getSelectionModel().clearSelection();
+                }
+            } finally {
+                suppressListSelection = false;
+            }
+        });
+    }
+
+    private void requestNewProfile() {
+        if (!confirmLeaveCurrentEditor()) {
+            return;
+        }
+        suppressListSelection = true;
+        try {
+            serverListView.getSelectionModel().clearSelection();
+        } finally {
+            suppressListSelection = false;
+        }
+        isNewDraft = true;
+        editorSubPanel.openWithTransition(true, "新建服务器配置", this::populateNewProfileForm);
+    }
+
+    private void requestCloseEditor() {
+        if (!confirmLeaveCurrentEditor()) {
+            return;
+        }
+        suppressListSelection = true;
+        try {
+            serverListView.getSelectionModel().clearSelection();
+            serverListView.refresh();
+        } finally {
+            suppressListSelection = false;
+        }
+        editingProfile = null;
+        isNewDraft = false;
+        clearDirty();
+        editorSubPanel.closeWithTransition(null);
+    }
+
+    public void refreshList() {
+        long seq = refreshSeq.incrementAndGet();
+        ctx.getBackgroundExecutor().submit(() -> {
+            List<ServerProfile> all = ctx.getServerConnectionService().listProfiles();
+            Platform.runLater(() -> {
+                if (refreshSeq.get() != seq) return;
+                suppressListSelection = true;
+                try {
+                    String selectedId = (!isNewDraft && editingProfile != null) ? editingProfile.getId() : null;
+                    serverItems.setAll(all);
+                    if (selectedId != null && editorSubPanel.isOpen()) {
+                        for (ServerProfile p : all) {
+                            if (selectedId.equals(p.getId())) {
+                                serverListView.getSelectionModel().select(p);
+                                break;
+                            }
+                        }
+                    }
+                    serverListView.refresh();
+                } finally {
+                    suppressListSelection = false;
+                }
+            });
+        });
+    }
+
+    private void populateNewProfileForm() {
+        loadingForm = true;
+        try {
+            editingProfile = new ServerProfile();
+            nameField.setText("");
+            hostField.setText("");
+            portField.setText("22");
+            usernameField.setText("");
+            authTypeCombo.setValue(AuthType.PASSWORD);
+            passwordField.setText("");
+            keyPathField.setText("");
+            passphraseField.setText("");
+            defaultDirField.setText("/");
+            fingerprintField.setText("");
+            notesArea.setText("");
+            statusLabel.setText("填写服务器地址与认证信息后，可先点击“测试连接”或直接“连接服务器”。");
+            updateAuthFieldState();
+            clearDirty();
+            nameField.requestFocus();
+        } finally {
+            loadingForm = false;
+        }
+    }
+
+    private void loadIntoForm(ServerProfile p) {
+        loadingForm = true;
+        try {
+            editingProfile = p;
+            nameField.setText(p.getName() == null ? "" : p.getName());
+            hostField.setText(p.getHost() == null ? "" : p.getHost());
+            portField.setText(String.valueOf(p.getPort()));
+            usernameField.setText(p.getUsername() == null ? "" : p.getUsername());
+            authTypeCombo.setValue(p.getAuthType());
+            passwordField.setText(ctx.getServerConnectionService().getSessionPassword(p.getId()).orElse(""));
+            keyPathField.setText(p.getPrivateKeyPath() == null ? "" : p.getPrivateKeyPath());
+            passphraseField.setText(ctx.getServerConnectionService().getSessionPassphrase(p.getId()).orElse(""));
+            defaultDirField.setText(p.getDefaultRemoteDir() == null ? "/" : p.getDefaultRemoteDir());
+            String fp = p.getHostKeyFingerprint();
+            fingerprintField.setText(fp == null || fp.isBlank() ? "" : (p.getHostKeyAlgorithm() + " " + fp));
+            notesArea.setText(p.getNotes() == null ? "" : p.getNotes());
+            statusLabel.setText("");
+            updateAuthFieldState();
+            clearDirty();
+        } finally {
+            loadingForm = false;
+        }
+    }
+
+    private void updateAuthFieldState() {
+        boolean isPwd = authTypeCombo.getValue() == AuthType.PASSWORD;
+        passwordField.setDisable(!isPwd);
+        keyPathField.setDisable(isPwd);
+        chooseKeyBtn.setDisable(isPwd);
+        passphraseField.setDisable(isPwd);
+    }
+
+    private ServerProfile collectForm() {
+        if (editingProfile == null) {
+            editingProfile = new ServerProfile();
+        }
+        editingProfile.setName(nameField.getText().trim());
+        editingProfile.setHost(hostField.getText().trim());
+        try {
+            editingProfile.setPort(Integer.parseInt(portField.getText().trim()));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("端口必须为有效数字。");
+        }
+        editingProfile.setUsername(usernameField.getText().trim());
+        editingProfile.setAuthType(authTypeCombo.getValue() == null ? AuthType.PASSWORD : authTypeCombo.getValue());
+        editingProfile.setPrivateKeyPath(keyPathField.getText().trim());
+        editingProfile.setDefaultRemoteDir(defaultDirField.getText().isBlank() ? "/" : defaultDirField.getText().trim());
+        editingProfile.setNotes(notesArea.getText());
+        return editingProfile;
+    }
+
+    private boolean saveCurrentForm() {
+        try {
+            ServerProfile p = collectForm();
+            ctx.getServerConnectionService().saveProfile(p);
+            ctx.getServerConnectionService().setSessionPassword(p.getId(), passwordField.getText());
+            ctx.getServerConnectionService().setSessionPassphrase(p.getId(), passphraseField.getText());
+            isNewDraft = false;
+            clearDirty();
+            editorSubPanel.updateHeader(false, p.getName());
+            refreshList();
+            statusLabel.setText("服务器配置已保存（不含密码/口令）。");
+            return true;
+        } catch (Exception e) {
+            UiDialogs.showError(getWindow(), "保存失败", e.getMessage(), null);
+            return false;
+        }
+    }
+
+    private void deleteSelected() {
+        ServerProfile sel = serverListView.getSelectionModel().getSelectedItem();
+        if (sel == null) return;
+        if (UiDialogs.showConfirm(getWindow(), "删除服务器", "确定要删除服务器配置 [" + sel.getName() + "] 吗？",
+                "此操作仅删除本地保存的连接配置，不会影响远程服务器。")) {
+            ctx.getServerConnectionService().deleteProfile(sel.getId());
+            if (editingProfile != null && editingProfile.getId().equals(sel.getId())) {
+                editingProfile = null;
+                isNewDraft = false;
+                clearDirty();
+                editorSubPanel.closeWithTransition(null);
+            }
+            refreshList();
+        }
+    }
+
+    private void runTestConnection() {
+        if (!saveCurrentForm()) return;
+        ServerProfile profile = editingProfile;
+        String pwd = passwordField.getText();
+        String pass = passphraseField.getText();
+        setBusy(true, "正在测试连接 " + profile.getHost() + ":" + profile.getPort() + " ...");
+
+        ctx.getBackgroundExecutor().submit(() -> {
+            try {
+                ctx.getServerConnectionService().testConnection(
+                        profile, pwd, pass,
+                        UiDialogs.createFxHostKeyCallback(getWindow(), () -> {
+                            if (editingProfile != null && editingProfile.getId().equals(profile.getId())) {
+                                loadIntoForm(profile);
+                            }
+                        }));
+                Platform.runLater(() -> {
+                    setBusy(false, "连接测试成功！");
+                    UiDialogs.showInfo(getWindow(), "连接测试成功", "SSH/SFTP 握手与认证通过",
+                            "主机：" + profile.getHost() + ":" + profile.getPort());
+                });
+            } catch (SftpException e) {
+                Platform.runLater(() -> {
+                    setBusy(false, "测试失败：" + e.getUserMessage());
+                    UiDialogs.showError(getWindow(), "连接测试失败", e.getUserMessage(), e.getTechnicalDetail());
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    setBusy(false, "测试失败：" + e.getMessage());
+                    UiDialogs.showError(getWindow(), "连接测试失败", e.getMessage(), e.toString());
+                });
+            }
+        });
+    }
+
+    private void runConnect() {
+        if (!saveCurrentForm()) return;
+        ServerProfile profile = editingProfile;
+        String pwd = passwordField.getText();
+        String pass = passphraseField.getText();
+        setBusy(true, "正在连接 " + profile.getName() + " ...");
+
+        ctx.getBackgroundExecutor().submit(() -> {
+            try {
+                String initDir = ctx.getServerConnectionService().connect(
+                        profile, pwd, pass,
+                        UiDialogs.createFxHostKeyCallback(getWindow(), () -> {
+                            if (editingProfile != null && editingProfile.getId().equals(profile.getId())) {
+                                loadIntoForm(profile);
+                            }
+                        }));
+                Platform.runLater(() -> {
+                    setBusy(false, "已连接到 " + profile.getName() + "，当前目录：" + initDir);
+                    refreshList();
+                    if (onConnectedNavigate != null) {
+                        onConnectedNavigate.run();
+                    }
+                });
+            } catch (SftpException e) {
+                Platform.runLater(() -> {
+                    setBusy(false, "连接失败：" + e.getUserMessage());
+                    UiDialogs.showError(getWindow(), "SFTP 连接失败", e.getUserMessage(), e.getTechnicalDetail());
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    setBusy(false, "连接失败：" + e.getMessage());
+                    UiDialogs.showError(getWindow(), "SFTP 连接失败", e.getMessage(), e.toString());
+                });
+            }
+        });
+    }
+
+    private void setBusy(boolean busy, String message) {
+        testBtn.setDisable(busy);
+        connectBtn.setDisable(busy);
+        statusLabel.setText(message);
+    }
+
+    private Window getWindow() {
+        return getScene() == null ? null : getScene().getWindow();
+    }
+}
