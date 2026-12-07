@@ -1,5 +1,7 @@
 ﻿param(
     [string]$JdkHome = $env:JAVA_HOME,
+    [string]$WixHome = $env:WIX_HOME,
+    [switch]$Installer,
     [switch]$SkipTests
 )
 
@@ -11,6 +13,9 @@ if ([string]::IsNullOrWhiteSpace($JdkHome) -or -not (Test-Path "$JdkHome\bin\jpa
 
 $env:JAVA_HOME = $JdkHome
 $env:PATH = "$JdkHome\bin;$env:PATH"
+if (-not [string]::IsNullOrWhiteSpace($WixHome) -and (Test-Path $WixHome)) {
+    $env:PATH = "$WixHome;$env:PATH"
+}
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
@@ -109,9 +114,54 @@ try {
 
     $exePath = Join-Path $finalAppDir "OpsKnowledgeSftp.exe"
     Write-Host ""
-    Write-Host "打包完成！可执行文件位于：" -ForegroundColor Green
+    Write-Host "免安装版镜像打包完成：" -ForegroundColor Green
     Write-Host "  $exePath" -ForegroundColor Cyan
-    Write-Host "整个 target\dist\OpsKnowledgeSftp 目录可复制到未安装 Java 的 Windows 10/11 电脑上直接双击运行。"
+
+    if ($Installer) {
+        if (-not (Get-Command "candle.exe" -ErrorAction SilentlyContinue) -or -not (Get-Command "light.exe" -ErrorAction SilentlyContinue)) {
+            throw "未找到 WiX Toolset (candle.exe / light.exe)。请安装 WiX 3.14 并将其目录加入 PATH 或通过 -WixHome 指定。"
+        }
+        $installerDir = Join-Path $projectRoot "target\installer"
+        if (Test-Path $installerDir) {
+            Remove-Item -Recurse -Force $installerDir
+        }
+        New-Item -ItemType Directory -Force -Path $installerDir | Out-Null
+
+        Write-Host "==> 3. 使用 jpackage + WiX 生成 Windows 单文件安装包 (.exe)..."
+        & "$JdkHome\bin\jpackage.exe" `
+            --type exe `
+            --name "ServerManage" `
+            --app-version "1.0.0" `
+            --vendor "OpsAssistant" `
+            --description "Linux SSH/SFTP Manager, Live Terminal Monitor and AI Knowledge Base" `
+            --input $inputDir `
+            --main-jar "ops-knowledge-sftp-1.0.0.jar" `
+            --main-class "com.opsassistant.app.Launcher" `
+            --dest $installerDir `
+            --java-options "-Dfile.encoding=UTF-8" `
+            --java-options "-Xmx768m" `
+            --win-dir-chooser `
+            --win-menu `
+            --win-menu-group "ServerManage" `
+            --win-shortcut `
+            --win-shortcut-prompt `
+            --win-per-user-install `
+            --win-upgrade-uuid "9c4c2f2d-7d5b-4a38-9c6b-3f8d72e41b01"
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "jpackage Windows 安装包构建失败"
+        }
+
+        $installerExe = Join-Path $installerDir "ServerManage-1.0.0.exe"
+        $sizeMb = [math]::Round((Get-Item $installerExe).Length / 1MB, 2)
+        $sha256 = (Get-FileHash -Path $installerExe -Algorithm SHA256).Hash
+        Write-Host ""
+        Write-Host "Windows 安装包构建完成！" -ForegroundColor Green
+        Write-Host "  文件：$installerExe ($sizeMb MB)" -ForegroundColor Cyan
+        Write-Host "  SHA-256：$sha256" -ForegroundColor Yellow
+    } else {
+        Write-Host "整个 target\dist\OpsKnowledgeSftp 目录可复制到未安装 Java 的 Windows 10/11 电脑上直接双击运行。"
+    }
 } finally {
     Pop-Location
 }

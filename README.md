@@ -2,6 +2,16 @@
 
 一款基于 **Java 21 + JavaFX 21** 构建的单进程 Windows 运维桌面应用，集 **Linux SSH/SFTP 文件管理**、**交互式 SSH 终端与实时状态/带宽监控**、**个人升级运维知识库（SQLite + 本地 RAG）**、**多模型 AI 知识助手** 以及 **双主题 + Wallpaper Engine 动态壁纸玻璃拟态外观** 于一体。
 
+## 立即下载（Windows 免 Java 安装包）
+
+无需预先安装 Java，下载后双击即可完成安装（支持自定义安装路径、创建桌面/开始菜单快捷方式、免管理员权限安装与卸载）：
+
+- **Windows 10 / 11 (x64) 单文件安装包**：[**下载 ServerManage-1.0.0.exe (113.12 MB)**](https://github.com/liuguoyu001/ServerManage/releases/download/v1.0.0/ServerManage-1.0.0.exe)
+- **全部历史版本与更新说明**：[GitHub Releases](https://github.com/liuguoyu001/ServerManage/releases/latest)
+- **SHA-256 校验值**：`C0D07F7CB2406EF16D8FA0619247907C4295BF719AAFF682213144B3D4B30BE8`
+
+> 首次下载运行若出现 Windows SmartScreen 提示（因开源项目未购买商业代码签名证书），点击 **更多信息 → 仍要运行** 即可。
+
 ## 核心特性
 
 - **SSH / SFTP 文件管理**：
@@ -53,8 +63,16 @@ mvn test
 mvn javafx:run
 ```
 
-### 打包 Windows 免 Java 自包含应用
+### 打包 Windows 免 Java 自包含应用 / 单文件安装包
+
+1. **打包免安装版应用镜像**：
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\packaging\package-windows.ps1 -JdkHome "C:\path\to\jdk-21"
 ```
-打包产物位于 `target\dist\OpsKnowledgeSftp\OpsKnowledgeSftp.exe`。
+产物位于 `target\dist\OpsKnowledgeSftp\OpsKnowledgeSftp.exe`。
+
+2. **打包单文件 Windows 安装包（需 WiX Toolset 3.14）**：
+```powershell
+powershell -ExecutionPolicy Bypass -File .\packaging\package-windows.ps1 -JdkHome "C:\path\to\jdk-21" -WixHome "C:\path\to\wix314" -Installer
+```
+产物位于 `target\installer\ServerManage-1.0.0.exe`。
